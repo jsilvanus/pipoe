@@ -156,3 +156,60 @@ test("loadEnvFile: missing default .env is skipped, missing PIPOE_ENV_FILE is an
   assert.equal(loadEnvFile({}, dir), null);
   assert.throws(() => loadEnvFile({ PIPOE_ENV_FILE: "nope.env" }, dir), /PIPOE_ENV_FILE not found/);
 });
+
+test("a silent switch fails a cycle with 504 instead of hanging, and still tries to power back on", async () => {
+  const driver = new SimulatedSwitch(16, [1]);
+  const writes: boolean[] = [];
+  driver.setPoeEnabled = (_port, enabled) => {
+    writes.push(enabled);
+    return new Promise(() => undefined); // never answers
+  };
+  const svc = new PoeService({ driver, portNames: { cam1: 1 }, poePorts: 16, stepTimeoutMs: 30, sleep: async () => undefined });
+  const started = Date.now();
+  await assert.rejects(svc.cycle("cam1"), (err: { statusCode?: number }) => err.statusCode === 504);
+  assert.ok(Date.now() - started < 1000);
+  assert.deepEqual(writes, [false, true]);
+  // the port is unlocked again
+  await assert.rejects(svc.cycle("cam1"), (err: { statusCode?: number }) => err.statusCode === 504);
+});
+
+test("a silent switch fails a read with 504", async () => {
+  const driver = new SimulatedSwitch(16, [1]);
+  driver.readAll = () => new Promise(() => undefined);
+  const svc = new PoeService({ driver, portNames: { cam1: 1 }, poePorts: 16, stepTimeoutMs: 30 });
+  await assert.rejects(svc.list(), (err: { statusCode?: number }) => err.statusCode === 504);
+});
+
+test("verify reads only the switched port when the driver can", async () => {
+  const driver = new SimulatedSwitch(16, [1]);
+  let fullReads = 0;
+  const realAll = driver.readAll.bind(driver);
+  driver.readAll = async () => {
+    fullReads++;
+    return realAll();
+  };
+  (driver as SimulatedSwitch & { readPort: (p: number) => Promise<unknown> }).readPort = async (p: number) =>
+    (await realAll()).ports.find((x) => x.port === p)!;
+  const svc = new PoeService({ driver, portNames: { cam1: 1 }, poePorts: 16, sleep: async () => undefined });
+  const state = await svc.cycle("cam1", 1000);
+  assert.equal(state.delivering, true);
+  assert.equal(state.name, "cam1");
+  assert.equal(fullReads, 0);
+});
+
+test("SNMP readPort asks only for that port's OIDs in one request", async () => {
+  const asked: string[][] = [];
+  const fake: SnmpAccess = {
+    get: async (oids) => {
+      asked.push(oids);
+      return oids.map((oid): SnmpValue => ({ oid, value: oid.startsWith(OID.ifOperStatus) ? 1 : oid.startsWith(OID.portAdminEnable) ? 1 : 3 }));
+    },
+    setInteger: async () => undefined,
+    close: () => undefined
+  };
+  const sw = new SnmpSwitch(fake, fake, { pseGroup: 1, poePorts: 16 });
+  const p = await sw.readPort(14);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0]!.length, 3);
+  assert.deepEqual([p.poeEnabled, p.delivering, p.link], [true, true, "up"]);
+});

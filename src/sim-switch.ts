@@ -1,4 +1,4 @@
-import type { PoeTotals, PortState, SwitchDriver } from "./types.js";
+import type { CableTestResult, PoeTotals, PortState, SwitchDriver } from "./types.js";
 
 /** A stateful fake switch for development and tests. Devices draw power only while PoE is on. */
 export class SimulatedSwitch implements SwitchDriver {
@@ -33,6 +33,13 @@ export class SimulatedSwitch implements SwitchDriver {
   async setPoeEnabled(port: number, enabled: boolean): Promise<void> {
     if (port < 1 || port > this.portCount) throw new Error(`No port ${port}`);
     this.enabled[port - 1] = enabled;
+  }
+
+  async cableTest(port: number): Promise<CableTestResult> {
+    if (port < 1 || port > this.portCount) throw new Error(`No port ${port}`);
+    const status = this.connected.has(port) ? "OK" : "Open";
+    const pairs = (["A", "B", "C", "D"] as const).map((pair) => ({ pair, status, lengthM: this.connected.has(port) ? 20 : 0 }));
+    return { port, ok: status === "OK", result: status === "OK" ? "PASS" : "FAIL", pairs };
   }
 
   async close(): Promise<void> {}

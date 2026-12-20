@@ -1,10 +1,10 @@
 # pipoe
 
-Small service and CLI that talks to the PoE switch of the Raspberry Pi production ecosystem and switches power to named devices: read which ports are active and what they draw, turn PoE on or off per port, or cycle a port. First target: the **PLANET GS-4210-16P2S** at `192.168.0.100` (16 gigabit PoE ports + 2 SFP) in the church rack. It currently answers on its factory-default address 192.168.0.100 (MAC a8:f7:e0:6b:fc:52, found by the Pi thread), not on the 192.168.1.x network the rest of the AV gear uses; the Pi cannot reach it permanently yet, and SNMP has to be enabled in the switch web UI. Set `PIPOE_SWITCH_HOST` when the address changes.
+Small service and CLI that talks to the PoE switch of the Raspberry Pi production ecosystem and switches power to named devices: read which ports are active and what they draw, turn PoE on or off per port, or cycle a port. First target: the **PLANET GS-4210-16P2S** (16 gigabit PoE ports + 2 SFP, hardware V2) in the church rack, at 192.168.1.2. Set `PIPOE_SWITCH_HOST` when the address changes.
 
 Scope is deliberately small: on-demand reads and switches only. No polling, no watchdog and no automatic cycling. Callers (for example picam's camera freeze handling, see `jsilvanus/picam` `docs/camera-diagnostics-proposal.md`) decide when to cycle.
 
-> **Status: never run against the real switch.** The SNMP driver is built on the standard PoE MIB (RFC 3621) and tested against a fake SNMP session and a simulated switch only. Which OIDs the SGS-4210 actually answers, the port numbering, and per-port power draw all still have to be confirmed with read-only probes (below).
+> **Status 2026-12-20:** the switch is at 192.168.1.2 on firmware 2.305b251017. The web driver reads real per-port watts, class and current from it. Switching a port (SNMP or web form) and the cable test have not yet been run against the real switch.
 
 ## What it does
 
@@ -12,6 +12,7 @@ Scope is deliberately small: on-demand reads and switches only. No polling, no w
 - `GET /api/v1/poe/ports/{port}`: one port, by number or configured name.
 - `POST /api/v1/poe/ports/{port}/power` `{ "enabled": true|false }`: switch PoE; the state is read back and a mismatch is an error.
 - `POST /api/v1/poe/ports/{port}/cycle` `{ "offMs": 5000 }`: off, wait (1 to 60 s), on. If a cycle fails halfway it tries to switch the port back on.
+- `POST /api/v1/poe/ports/{port}/cable-test`: the switch's copper (TDR) test on a named port, per pair status (OK, Open, Short, Mismatch) and distance in metres, plus the switch's PASS/FAIL verdict. Web driver only. The port's link drops for a few seconds while it runs, so don't run it on a camera that is on air.
 - `GET /openapi.json`, `GET /health`.
 
 Safety: only ports with a name in `PIPOE_PORT_NAMES` can be switched (reads work for every port, `PIPOE_ALLOW_UNLISTED=1` lifts this), one switch or cycle at a time per port (409 otherwise), optional bearer token `PIPOE_API_KEY` on `/api`. The service holds the SNMP write community, so keep it off the open network.
@@ -47,7 +48,30 @@ Per-port watts are not in the standard MIB, and I could not find PLANET's MIB fo
 
 ### Probe results so far (2026-11-01)
 
-SNMP is disabled on the switch; enabling it waits for Wednesday. The switch web UI (login form `POST /cgi-bin/dispatcher.cgi?cmd=1`) does show per-port PoE watts (at that moment ports 4, 7, 14 and 15 drew 4.0, 2.6, 13.4 and 0.4 W), so the hardware reports it. A web-scraping fallback is deliberately not built; add one only if SNMP turns out not to expose per-port power.
+SNMP is disabled on the switch; enabling it waits for Wednesday. The switch web UI (login form `POST /cgi-bin/dispatcher.cgi?cmd=1`) does show per-port PoE watts (at that moment ports 4, 7, 14 and 15 drew 4.0, 2.6, 13.4 and 0.4 W), so the hardware reports it. SNMP turned out not to expose per-port power, so the web driver below reads it from the web UI.
+
+### Probe results 2026-12-20 (GS-4210-16P2S at 192.168.1.2)
+
+SNMP answers, but this firmware's PoE data is unusable:
+
+- The enterprise subtree `1.3.6.1.4.1.10456` returns noSuchObject: no PLANET private MIB, so no per-port watts over SNMP.
+- Detection status flips between 2 (searching) and 4 (fault) on ports with running cameras, class always reads 0, consumption always reads 0 W.
+- Walking `1.3.6.1.2.1.105.1.1.1` stalls the agent, and the next request after the stall gets no answer. pipoe therefore verifies a write by reading only the switched port, and every switch call inside a request has a deadline (`PIPOE_STEP_TIMEOUT_MS`, default 12000). A call past it returns 504; a cycle that fails still tries to power the port back on.
+- Firmware 2.0b190304 had telnet (23) and HTTP (80). After the update to 2.305b251017 (2026-12-20) telnet is closed and HTTPS (443) is open. The update made SNMP detection status and class correct, but there are still no per-port watts over SNMP.
+
+## Web driver (default when the switch login is set)
+
+With `PIPOE_WEB_USER` and `PIPOE_WEB_PASSWORD` set, pipoe reads the switch web UI's PoE Configuration page (`/cgi-bin/dispatcher.cgi?cmd=9216`) for per-port enable state, watts, current, PD class, priority and power limit, and SNMP `ifOperStatus` for link. Firmware 2.305 keeps the web session in an `hid` cookie; 2.0 tracks it by client IP. Both work. The login goes only into the login POST body, never into logs or errors.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PIPOE_DRIVER` | `web` if the login is set, else `snmp` | Backend for production mode |
+| `PIPOE_WEB_USER` / `PIPOE_WEB_PASSWORD` | (none) | Switch admin login. Keep it in the env file only |
+| `PIPOE_WRITE_VIA` | `snmp` | How the web driver switches a port: `snmp` sets `pethPsePortAdminEnable` for that port only; `web` posts the web UI's PoE form, which sends the whole table back with only that port changed |
+| `PIPOE_WEB_SCHEME` | `http` | `https` for the switch's self-signed HTTPS |
+| `PIPOE_STEP_TIMEOUT_MS` | `12000` | Deadline per switch call inside a request |
+
+The switch's web server sends headers that Node's `fetch` rejects, so the driver uses `node:http` with the lenient parser.
 
 ### Read-only probes to confirm on the real switch
 

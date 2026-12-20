@@ -3,7 +3,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { AppConfig } from "./config.js";
 import { PoeService } from "./poe-service.js";
 import { SimulatedSwitch } from "./sim-switch.js";
-import { netSnmpAccess, SnmpSwitch } from "./snmp-switch.js";
+import { netSnmpAccess, OID, SnmpSwitch } from "./snmp-switch.js";
+import { nodeHttp, WebSwitch } from "./web-switch.js";
+import type { LinkStatus } from "./types.js";
 import { PoeError, type SwitchDriver } from "./types.js";
 
 export function buildDriver(config: AppConfig): SwitchDriver {
@@ -11,15 +13,41 @@ export function buildDriver(config: AppConfig): SwitchDriver {
     const connected = Object.values(config.portNames);
     return new SimulatedSwitch(config.poePorts, connected.length ? connected : [1, 2]);
   }
+  const snmpOptions = {
+    pseGroup: config.pseGroup,
+    poePorts: config.poePorts,
+    portPowerOid: config.portPowerOid,
+    portPowerScale: config.portPowerScale
+  };
+  if (config.driver === "web") {
+    if (!config.webUser || !config.webPassword) throw new Error("PIPOE_DRIVER=web needs PIPOE_WEB_USER and PIPOE_WEB_PASSWORD");
+    const snmpRead = netSnmpAccess(config.switchHost, config.snmpPort, config.snmpCommunity, config.snmpTimeoutMs);
+    const snmp = new SnmpSwitch(
+      snmpRead,
+      netSnmpAccess(config.switchHost, config.snmpPort, config.snmpWriteCommunity, config.snmpTimeoutMs),
+      snmpOptions
+    );
+    return new WebSwitch({
+      poePorts: config.poePorts,
+      http: nodeHttp(config.switchHost, Math.max(3000, Math.min(config.snmpTimeoutMs, 10000)), config.webScheme),
+      username: config.webUser,
+      password: config.webPassword,
+      setPoe: config.writeVia === "snmp" ? (port, enabled) => snmp.setPoeEnabled(port, enabled) : undefined,
+      readLinks: async (ports) => {
+        const values = await snmpRead.get(ports.map((p) => `${OID.ifOperStatus}.${p}`));
+        const links = new Map<number, LinkStatus>();
+        for (const v of values) {
+          const port = Number.parseInt(v.oid.split(".").pop() ?? "", 10);
+          links.set(port, v.value === 1 ? "up" : v.value === 2 ? "down" : "unknown");
+        }
+        return links;
+      }
+    });
+  }
   return new SnmpSwitch(
     netSnmpAccess(config.switchHost, config.snmpPort, config.snmpCommunity, config.snmpTimeoutMs),
     netSnmpAccess(config.switchHost, config.snmpPort, config.snmpWriteCommunity, config.snmpTimeoutMs),
-    {
-      pseGroup: config.pseGroup,
-      poePorts: config.poePorts,
-      portPowerOid: config.portPowerOid,
-      portPowerScale: config.portPowerScale
-    }
+    snmpOptions
   );
 }
 
@@ -29,7 +57,8 @@ export function buildApp(config: AppConfig, driver: SwitchDriver = buildDriver(c
     driver,
     portNames: config.portNames,
     poePorts: config.poePorts,
-    allowUnlisted: config.allowUnlisted
+    allowUnlisted: config.allowUnlisted,
+    stepTimeoutMs: config.stepTimeoutMs
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -43,7 +72,7 @@ export function buildApp(config: AppConfig, driver: SwitchDriver = buildDriver(c
     if (req.headers.authorization !== `Bearer ${config.apiKey}`) return reply.status(401).send({ error: "Unauthorized" });
   });
 
-  app.get("/health", async () => ({ ok: true, mode: config.mode }));
+  app.get("/health", async () => ({ ok: true, mode: config.mode, driver: config.mode === "production" ? config.driver : "simulation", writeVia: config.mode === "production" && config.driver === "web" ? config.writeVia : undefined }));
   app.get("/openapi.json", async (_req, reply) => {
     const file = new URL("../openapi/openapi.json", import.meta.url);
     return reply.type("application/json").send(readFileSync(file, "utf8"));
@@ -60,6 +89,8 @@ export function buildApp(config: AppConfig, driver: SwitchDriver = buildDriver(c
     if (offMs !== undefined && (typeof offMs !== "number" || !Number.isFinite(offMs))) throw new PoeError(400, "offMs must be a number");
     return service.cycle(req.params.port, offMs as number | undefined);
   });
+
+  app.post<{ Params: { port: string } }>("/api/v1/poe/ports/:port/cable-test", async (req) => service.cableTest(req.params.port));
 
   app.addHook("onClose", async () => service.close());
   return { app, service };

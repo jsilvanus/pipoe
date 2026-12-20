@@ -98,6 +98,31 @@ export class SnmpSwitch implements SwitchDriver {
     };
   }
 
+  async readPort(port: number): Promise<Omit<PortState, "name">> {
+    const { pseGroup, portPowerOid } = this.options;
+    const scale = this.options.portPowerScale ?? 0.001;
+    const oids = [
+      `${OID.portAdminEnable}.${pseGroup}.${port}`,
+      `${OID.portDetectionStatus}.${pseGroup}.${port}`,
+      `${OID.ifOperStatus}.${port}`,
+      ...(portPowerOid ? [`${portPowerOid}.${port}`] : [])
+    ];
+    const values = new Map<string, SnmpValue["value"]>();
+    for (const v of await this.read.get(oids)) values.set(v.oid.replace(/^\./, ""), v.value);
+    const admin = num(values.get(oids[0]!));
+    const status = detectionToStatus(num(values.get(oids[1]!)));
+    const oper = num(values.get(oids[2]!));
+    const raw = portPowerOid ? num(values.get(oids[3]!)) : null;
+    return {
+      port,
+      poeEnabled: admin === 1,
+      status,
+      delivering: status === "delivering",
+      link: oper === 1 ? "up" : oper === 2 ? "down" : "unknown",
+      powerW: raw === null ? null : Math.round(raw * scale * 100) / 100
+    };
+  }
+
   async setPoeEnabled(port: number, enabled: boolean): Promise<void> {
     await this.write.setInteger(`${OID.portAdminEnable}.${this.options.pseGroup}.${port}`, enabled ? 1 : 2);
   }
