@@ -200,3 +200,42 @@ test("cable test endpoint works in simulation and says 501 for drivers without i
   const svc = new PoeService({ driver: plain, portNames: { cam1: 1 }, poePorts: 16 });
   await assert.rejects(svc.cableTest("cam1"), (err: { statusCode?: number }) => err.statusCode === 501);
 });
+
+/** Firmware 2.305: the test answers with a redirect, and the result row uses <th> cells. */
+test("cable test follows the results redirect and reads <th> cells", async () => {
+  const web = fakeWeb();
+  const asked: string[] = [];
+  const redirect = `<html><head></head><body><script type="text/javascript">window.location.replace("/cgi-bin/dispatcher.cgi?cmd=8704&copper_port_selected=GE15&copper_port_status=1");</script></body></html>`;
+  const results = `<table id="tblsort_183" class="tablesorter"><thead><tr><th>Port</th><th>Channel A</th><th>Cable Length A</th></tr></thead>
+    <tbody>
+    <tr>
+        <th>GE15</th>
+        <th>[Linedriver]</th>
+        <th>29.90 (m)</th>
+        <th>[Linedriver]</th>
+        <th>29.57 (m)</th>
+        <th>[Linedriver]</th>
+        <th>29.31 (m)</th>
+        <th>[Linedriver]</th>
+        <th>29.53 (m)</th>
+        <th>FAIL</th>
+    </tr>
+    </tbody></table>`;
+  const http: HttpRequest = async (req) => {
+    if (req.path.includes("cmd=8705")) {
+      asked.push(req.path);
+      return { status: 200, body: redirect, setCookie: [] };
+    }
+    if (req.path.includes("cmd=8704")) {
+      asked.push(req.path);
+      return { status: 200, body: results, setCookie: [] };
+    }
+    return web.http(req);
+  };
+  const sw = new WebSwitch({ poePorts: 16, http, username: "admin", password: "pw" });
+  const r = await sw.cableTest(15);
+  assert.deepEqual(asked, ["/cgi-bin/dispatcher.cgi?copper_port_selected=GE15&cmd=8705", "/cgi-bin/dispatcher.cgi?cmd=8704&copper_port_selected=GE15&copper_port_status=1"]);
+  assert.equal(r.result, "FAIL");
+  assert.deepEqual(r.pairs.map((p) => [p.status, p.lengthM]), [["Linedriver", 29.9], ["Linedriver", 29.57], ["Linedriver", 29.31], ["Linedriver", 29.53]]);
+  assert.equal(isLoginPage(redirect), false);
+});

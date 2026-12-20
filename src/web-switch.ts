@@ -206,7 +206,9 @@ export class WebSwitch implements SwitchDriver {
       const body = await this.getPage(`/cgi-bin/dispatcher.cgi?copper_port_selected=GE${port}&cmd=8705`);
       const direct = parseCableTest(body, port);
       if (direct) return direct;
-      const again = parseCableTest(await this.getPage("/cgi-bin/dispatcher.cgi?cmd=8704"), port);
+      // Firmware 2.305 answers with a script redirect to the results page for that port.
+      const target = resultRedirect(body) ?? `/cgi-bin/dispatcher.cgi?cmd=8704&copper_port_selected=GE${port}&copper_port_status=1`;
+      const again = parseCableTest(await this.getPage(target), port);
       if (!again) throw new Error(`cable test on port ${port} returned no result row`);
       return again;
     });
@@ -265,6 +267,12 @@ export class WebSwitch implements SwitchDriver {
     this.queue = next.catch(() => undefined);
     return next;
   }
+}
+
+/** The results page a cable-test answer redirects to, if it is one on this switch. */
+export function resultRedirect(body: string): string | null {
+  const m = /location\.replace\(["'](\/cgi-bin\/dispatcher\.cgi\?cmd=8704[^"']*)["']\)/.exec(body);
+  return m ? m[1]! : null;
 }
 
 /** True when the switch answered with its login form or a redirect back to it. */
