@@ -8,6 +8,8 @@ export interface AppConfig {
   snmpCommunity: string;
   snmpWriteCommunity: string;
   snmpTimeoutMs: number;
+  /** Deadline for one switch call inside a power or cycle request. */
+  stepTimeoutMs: number;
   poePorts: number;
   pseGroup: number;
   /** name -> port number */
@@ -44,6 +46,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     snmpCommunity: community,
     snmpWriteCommunity: env["PIPOE_SNMP_WRITE_COMMUNITY"]?.trim() || community,
     snmpTimeoutMs: int(env["PIPOE_SNMP_TIMEOUT_MS"], 3000),
+    stepTimeoutMs: Math.max(1000, int(env["PIPOE_STEP_TIMEOUT_MS"], 12000)),
     poePorts: Math.max(1, int(env["PIPOE_POE_PORTS"], 16)),
     pseGroup: Math.max(1, int(env["PIPOE_PSE_GROUP"], 1)),
     portNames: parsePortNames(env["PIPOE_PORT_NAMES"]),

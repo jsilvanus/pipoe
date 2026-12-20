@@ -29,7 +29,8 @@ export function buildApp(config: AppConfig, driver: SwitchDriver = buildDriver(c
     driver,
     portNames: config.portNames,
     poePorts: config.poePorts,
-    allowUnlisted: config.allowUnlisted
+    allowUnlisted: config.allowUnlisted,
+    stepTimeoutMs: config.stepTimeoutMs
   });
 
   app.setErrorHandler((err, _req, reply) => {

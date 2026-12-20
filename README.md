@@ -49,6 +49,15 @@ Per-port watts are not in the standard MIB, and I could not find PLANET's MIB fo
 
 SNMP is disabled on the switch; enabling it waits for Wednesday. The switch web UI (login form `POST /cgi-bin/dispatcher.cgi?cmd=1`) does show per-port PoE watts (at that moment ports 4, 7, 14 and 15 drew 4.0, 2.6, 13.4 and 0.4 W), so the hardware reports it. A web-scraping fallback is deliberately not built; add one only if SNMP turns out not to expose per-port power.
 
+### Probe results 2026-12-20 (GS-4210-16P2S at 192.168.1.2)
+
+SNMP answers, but this firmware's PoE data is unusable:
+
+- The enterprise subtree `1.3.6.1.4.1.10456` returns noSuchObject: no PLANET private MIB, so no per-port watts over SNMP.
+- Detection status flips between 2 (searching) and 4 (fault) on ports with running cameras, class always reads 0, consumption always reads 0 W.
+- Walking `1.3.6.1.2.1.105.1.1.1` stalls the agent, and the next request after the stall gets no answer. pipoe therefore verifies a write by reading only the switched port, and every switch call inside a request has a deadline (`PIPOE_STEP_TIMEOUT_MS`, default 12000). A call past it returns 504; a cycle that fails still tries to power the port back on.
+- Open services: telnet CLI (23) and the web UI (80). The web UI is the planned source of real PoE state and watts.
+
 ### Read-only probes to confirm on the real switch
 
 Run from the Pi (needs `snmp` tools); these only read:
