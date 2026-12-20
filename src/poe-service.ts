@@ -1,4 +1,4 @@
-import { PoeError, type PortState, type SwitchDriver, type SwitchSnapshot } from "./types.js";
+import { PoeError, type CableTestResult, type PortState, type SwitchDriver, type SwitchSnapshot } from "./types.js";
 
 export interface PoeServiceOptions {
   driver: SwitchDriver;
@@ -90,6 +90,23 @@ export class PoeService {
       // Never leave a device unpowered because a cycle failed halfway.
       await this.write(port, true).catch(() => undefined);
       throw err;
+    } finally {
+      this.busy.delete(port);
+    }
+  }
+
+  /** Copper test on a named port. Locks the port like a switch, because the link drops while it runs. */
+  async cableTest(ref: string): Promise<CableTestResult> {
+    const driver = this.options.driver;
+    if (!driver.cableTest) throw new PoeError(501, "This driver cannot run a cable test (needs PIPOE_DRIVER=web)");
+    const port = this.resolveWritable(ref);
+    this.lock(port);
+    try {
+      // The TDR test takes a few seconds per port: allow three steps.
+      return await withDeadline(driver.cableTest(port), this.stepMs * 3, `cable test port ${port}`);
+    } catch (err) {
+      if (err instanceof PoeError) throw err;
+      throw new PoeError(502, `Cable test failed: ${(err as Error).message}`);
     } finally {
       this.busy.delete(port);
     }

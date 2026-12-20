@@ -24,11 +24,27 @@
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "offMs": { "type": "number", "minimum": 1000, "maximum": 60000, "default": 5000 } } } } } },
         "responses": { "200": { "description": "Port state after power returned", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Port" } } } }, "403": { "description": "Port not named" }, "409": { "description": "Port busy" }, "502": { "description": "Switch unreachable or did not apply" }, "504": { "description": "Switch did not answer within PIPOE_STEP_TIMEOUT_MS; a cycle still tries to power the port back on" } }
       }
+    },
+    "/api/v1/poe/ports/{port}/cable-test": {
+      "post": {
+        "summary": "Copper (TDR) cable test (named ports only, web driver). The port's link drops for a few seconds while it runs",
+        "parameters": [{ "$ref": "#/components/parameters/port" }],
+        "responses": { "200": { "description": "Per-pair result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CableTest" } } } }, "403": { "description": "Port not named" }, "409": { "description": "Port busy" }, "501": { "description": "Driver cannot run a cable test" }, "502": { "description": "Switch unreachable or no result" }, "504": { "description": "Switch did not answer in time" } }
+      }
     }
   },
   "components": {
     "parameters": { "port": { "name": "port", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Port number (1-16) or configured name, e.g. cam1" } },
     "schemas": {
+      "CableTest": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "integer" },
+          "ok": { "type": "boolean", "description": "Switch verdict is PASS/OK and every pair is OK" },
+          "result": { "type": "string", "nullable": true, "description": "The switch's verdict column, e.g. PASS or FAIL" },
+          "pairs": { "type": "array", "items": { "type": "object", "properties": { "pair": { "type": "string", "enum": ["A", "B", "C", "D"] }, "status": { "type": "string", "description": "OK, Open, Short, Mismatch... as the switch reports it" }, "lengthM": { "type": "number", "nullable": true, "description": "Cable length, or distance to the fault" } } } }
+        }
+      },
       "Port": {
         "type": "object",
         "properties": {
@@ -38,7 +54,12 @@
           "status": { "type": "string", "enum": ["delivering", "searching", "disabled", "fault", "other"] },
           "delivering": { "type": "boolean" },
           "link": { "type": "string", "enum": ["up", "down", "unknown"] },
-          "powerW": { "type": "number", "nullable": true }
+          "powerW": { "type": "number", "nullable": true, "description": "Watts drawn. Web driver: from the switch PoE page. SNMP: null unless PIPOE_SNMP_PORT_POWER_OID is set" },
+          "pdClass": { "type": "integer", "nullable": true, "description": "PD class 0-4 while delivering (web driver only)" },
+          "currentMa": { "type": "integer", "nullable": true, "description": "Current in mA (web driver only)" },
+          "limitW": { "type": "number", "nullable": true, "description": "Per-port power limit in watts (web driver only)" },
+          "priority": { "type": "string", "description": "critical, high or low (web driver only)" },
+          "mode": { "type": "string", "description": "enable, disable or schedule (web driver only)" }
         }
       },
       "Snapshot": {
