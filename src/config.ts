@@ -1,6 +1,10 @@
 export type DriverKind = "snmp" | "web";
 
+import { readAccessConfig, type AccessConfig } from "./access.js";
+
 export interface AppConfig {
+  /** Access levels: enforcement mode and one key per level (docs/access-levels). */
+  access: AccessConfig;
   /** Production backend: "web" (switch web UI for reads, needs the login) or "snmp". */
   driver: DriverKind;
   /** How the web driver switches a port: per-port SNMP set, or the web PoE form. */
@@ -51,6 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const driverEnv = env["PIPOE_DRIVER"]?.trim().toLowerCase();
   const driver: DriverKind = driverEnv === "snmp" || driverEnv === "web" ? driverEnv : webUser && webPassword ? "web" : "snmp";
   return {
+    access: readAccessConfig(env, "PIPOE"),
     driver,
     writeVia: env["PIPOE_WRITE_VIA"]?.trim().toLowerCase() === "web" ? "web" : "snmp",
     webScheme: env["PIPOE_WEB_SCHEME"]?.trim().toLowerCase() === "https" ? "https" : "http",

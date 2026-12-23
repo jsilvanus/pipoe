@@ -94,3 +94,11 @@ snmpwalk -v2c -c $C $SW 1.3.6.1.4.1.10456         # PLANET enterprise subtree (f
 ## Pi ecosystem
 
 This repository is part of the Pi production ecosystem. Per the other Pi repos' rule, changes to its role, API, ports or status belong in `piecosystem` (`docs/projects-catalog.md`, `docs/inter-service-matrix.md`).
+
+## Access levels
+
+Shared contract: piecosystem `docs/access-levels.md`. Five levels: view, content-creation, operate, setup, admin.
+
+- `PIPOE_KEY_<LEVEL>` holds one key per level. Callers such as picam send a key of the level they need: PoE power, power-cycle and cable-test are setup.
+- `PIPOE_ACCESS_ENFORCE`: `off` (default, unchanged), `log`, `on`. In `on` mode the legacy `PIPOE_API_KEY` no longer grants access.
+- `/health` and `/openapi.json` stay open.
