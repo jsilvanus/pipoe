@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { AppConfig } from "./config.js";
+import { decide, PUBLIC_ROUTES } from "./access.js";
 import { PoeService } from "./poe-service.js";
 import { SimulatedSwitch } from "./sim-switch.js";
 import { netSnmpAccess, OID, SnmpSwitch } from "./snmp-switch.js";
@@ -67,8 +68,25 @@ export function buildApp(config: AppConfig, driver: SwitchDriver = buildDriver(c
     return reply.status(status).send({ error: status >= 500 ? "Internal error" : (err as Error).message });
   });
 
+  // Access levels (docs/access-levels in piecosystem). `off` serves everything as before.
+  const access = config.access;
+  if (access.mode !== "off") {
+    app.addHook("onRequest", async (req, reply) => {
+      const pattern = req.routeOptions?.url ?? req.url.split("?")[0] ?? "";
+      if (PUBLIC_ROUTES.has(`${req.method} ${pattern}`)) return;
+      const decision = decide(req.method, pattern, req.headers.authorization, access.keys);
+      if (decision.allowed) return;
+      if (access.mode === "log") {
+        req.log.warn({ event: "access_would_refuse", route: `${req.method} ${pattern}`, required: decision.required, presented: decision.presented ?? null });
+        return;
+      }
+      return reply.status(decision.status).send({ error: decision.status === 401 ? "Unauthorized" : "Forbidden" });
+    });
+  }
+
+  // Legacy PIPOE_API_KEY for /api calls. In `on` mode the level keys decide instead.
   app.addHook("onRequest", async (req, reply) => {
-    if (!config.apiKey || !req.url.startsWith("/api")) return;
+    if (!config.apiKey || access.mode === "on" || !req.url.startsWith("/api")) return;
     if (req.headers.authorization !== `Bearer ${config.apiKey}`) return reply.status(401).send({ error: "Unauthorized" });
   });
 
